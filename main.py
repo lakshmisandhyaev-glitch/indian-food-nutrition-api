@@ -2,6 +2,7 @@ import io
 import json
 import os
 import re
+import time
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,8 +12,13 @@ from datasets import load_dataset
 from rapidfuzz import process
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-MODEL_ID = "gemini-3.8-flash"
 
+# Tries these models in order if one has high demand (503)
+CANDIDATE_MODELS = [
+    "gemini-3.8-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+]
 
 client = None
 df = None
@@ -73,13 +79,22 @@ async def analyze_plate(file: UploadFile = File(...)):
     - "alternatives": list of up to 2 look-alike Indian dishes if it is an ambiguous gravy/curry, otherwise empty list
     """
 
-    try:
-        response = client.models.generate_content(
-            model=MODEL_ID,
-            contents=[pil_image, prompt],
-        )
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Vision model error: {str(e)}")
+    response = None
+    last_error = ""
+
+    for model_name in CANDIDATE_MODELS:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=[pil_image, prompt],
+            )
+            break
+        except Exception as e:
+            last_error = str(e)
+            time.sleep(1)
+
+    if response is None:
+        raise HTTPException(status_code=502, detail=f"All models busy right now: {last_error}")
 
     raw_output = response.text or ""
     json_match = re.search(r"\[.*\]", raw_output, re.DOTALL)
