@@ -6,7 +6,7 @@ import re
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from openai import OpenAI
+from groq import Groq
 from PIL import Image
 from datasets import load_dataset
 from rapidfuzz import process
@@ -16,7 +16,7 @@ MODEL_ID = "meta-llama/llama-4-scout-17b-16e-instruct"
 
 client = None
 df = None
-food_names = []
+food_names = list()
 
 SYNONYMS = {
     "roti": "Chapati/Roti",
@@ -37,10 +37,7 @@ SYNONYMS = {
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global client, df, food_names
-    client = OpenAI(
-        api_key=GROQ_API_KEY,
-        base_url="https://groq.com",
-    )
+    client = Groq(api_key=GROQ_API_KEY)
     ds = load_dataset("adarshzolekar/foods-nutrition-dataset", split="train")
     df = ds.to_pandas()
     food_names = df["Food Items"].tolist()
@@ -77,7 +74,7 @@ async def analyze_plate(file: UploadFile = File(...)):
     Return ONLY a valid JSON list of objects with these exact keys:
     - "dish_name": standard English/Indian name of the dish
     - "count": integer number of pieces or bowls visible (default 1)
-    - "alternatives": list of up to 2 look-alike Indian dishes if it is an ambiguous gravy/curry, otherwise empty list []
+    - "alternatives": list of up to 2 look-alike Indian dishes if it is an ambiguous gravy/curry, otherwise empty list
     """
 
     try:
@@ -104,17 +101,17 @@ async def analyze_plate(file: UploadFile = File(...)):
     raw_output = response.choices[0].message.content or ""
     json_match = re.search(r"\[.*\]", raw_output, re.DOTALL)
     if not json_match:
-        return {"items": [], "totals": {"calories_kcal": 0, "protein_g": 0, "carbs_g": 0, "fat_g": 0}}
+        return {"items": list(), "totals": {"calories_kcal": 0, "protein_g": 0, "carbs_g": 0, "fat_g": 0}}
 
     detected_items = json.loads(json_match.group(0))
 
-    results = []
+    results = list()
     totals = {"calories_kcal": 0.0, "protein_g": 0.0, "carbs_g": 0.0, "fat_g": 0.0}
 
     for item in detected_items:
         raw_dish = item.get("dish_name", "").strip()
         count = max(1, int(item.get("count", 1)))
-        alternatives = item.get("alternatives", [])
+        alternatives = item.get("alternatives", list())
 
         lookup_name = SYNONYMS.get(raw_dish.lower(), raw_dish)
         best_match, score, idx = process.extractOne(lookup_name, food_names)
