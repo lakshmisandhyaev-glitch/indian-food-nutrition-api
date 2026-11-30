@@ -10,7 +10,8 @@ from datasets import load_dataset
 from rapidfuzz import process
 
 HF_TOKEN = os.getenv("HF_TOKEN")
-MODEL_ID = "Qwen/Qwen2.5-VL-7B-Instruct"
+MODEL_ID = "Qwen/Qwen3-VL-8B-Instruct"
+
 
 client = None
 df = None
