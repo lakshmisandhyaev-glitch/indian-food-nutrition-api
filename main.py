@@ -1,24 +1,18 @@
+import base64
 import io
 import json
 import os
 import re
-import time
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from google import genai
+from openai import OpenAI
 from PIL import Image
 from datasets import load_dataset
 from rapidfuzz import process
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-
-# Tries these models in order if one has high demand (503)
-CANDIDATE_MODELS = [
-    "gemini-3.8-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
-]
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+MODEL_ID = "meta-llama/llama-4-scout-17b-16e-instruct"
 
 client = None
 df = None
@@ -43,7 +37,10 @@ SYNONYMS = {
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global client, df, food_names
-    client = genai.Client(api_key=GEMINI_API_KEY)
+    client = OpenAI(
+        api_key=GROQ_API_KEY,
+        base_url="https://groq.com",
+    )
     ds = load_dataset("adarshzolekar/foods-nutrition-dataset", split="train")
     df = ds.to_pandas()
     food_names = df["Food Items"].tolist()
@@ -68,7 +65,11 @@ async def analyze_plate(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="Please upload a valid image file.")
 
     image_bytes = await file.read()
-    pil_image = Image.open(io.BytesIO(image_bytes))
+    pil_image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    pil_image.thumbnail((1024, 1024))
+    buf = io.BytesIO()
+    pil_image.save(buf, format="JPEG", quality=85)
+    img_b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
 
     prompt = """
     Inspect this Indian food image (single dish or full platter/thali).
@@ -76,27 +77,31 @@ async def analyze_plate(file: UploadFile = File(...)):
     Return ONLY a valid JSON list of objects with these exact keys:
     - "dish_name": standard English/Indian name of the dish
     - "count": integer number of pieces or bowls visible (default 1)
-    - "alternatives": list of up to 2 look-alike Indian dishes if it is an ambiguous gravy/curry, otherwise empty list
+    - "alternatives": list of up to 2 look-alike Indian dishes if it is an ambiguous gravy/curry, otherwise empty list []
     """
 
-    response = None
-    last_error = ""
+    try:
+        response = client.chat.completions.create(
+            model=MODEL_ID,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"},
+                        },
+                        {"type": "text", "text": prompt},
+                    ],
+                }
+            ],
+            temperature=0.1,
+            max_tokens=512,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Vision model error: {str(e)}")
 
-    for model_name in CANDIDATE_MODELS:
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=[pil_image, prompt],
-            )
-            break
-        except Exception as e:
-            last_error = str(e)
-            time.sleep(1)
-
-    if response is None:
-        raise HTTPException(status_code=502, detail=f"All models busy right now: {last_error}")
-
-    raw_output = response.text or ""
+    raw_output = response.choices[0].message.content or ""
     json_match = re.search(r"\[.*\]", raw_output, re.DOTALL)
     if not json_match:
         return {"items": [], "totals": {"calories_kcal": 0, "protein_g": 0, "carbs_g": 0, "fat_g": 0}}
