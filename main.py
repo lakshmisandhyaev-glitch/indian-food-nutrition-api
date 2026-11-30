@@ -1,17 +1,17 @@
-import base64
+import io
 import json
 import os
 import re
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from huggingface_hub import InferenceClient
+from google import genai
+from PIL import Image
 from datasets import load_dataset
 from rapidfuzz import process
 
-HF_TOKEN = os.getenv("HF_TOKEN")
-MODEL_ID = "Qwen/Qwen3-VL-8B-Instruct"
-
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+MODEL_ID = "gemini-2.5-flash"
 
 client = None
 df = None
@@ -36,7 +36,7 @@ SYNONYMS = {
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global client, df, food_names
-    client = InferenceClient(api_key=HF_TOKEN)
+    client = genai.Client(api_key=GEMINI_API_KEY)
     ds = load_dataset("adarshzolekar/foods-nutrition-dataset", split="train")
     df = ds.to_pandas()
     food_names = df["Food Items"].tolist()
@@ -61,7 +61,7 @@ async def analyze_plate(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="Please upload a valid image file.")
 
     image_bytes = await file.read()
-    img_b64 = base64.b64encode(image_bytes).decode("utf-8")
+    pil_image = Image.open(io.BytesIO(image_bytes))
 
     prompt = """
     Inspect this Indian food image (single dish or full platter/thali).
@@ -69,30 +69,18 @@ async def analyze_plate(file: UploadFile = File(...)):
     Return ONLY a valid JSON list of objects with these exact keys:
     - "dish_name": standard English/Indian name of the dish
     - "count": integer number of pieces or bowls visible (default 1)
-    - "alternatives": list of up to 2 look-alike Indian dishes if it is an ambiguous gravy/curry, otherwise []
+    - "alternatives": list of up to 2 look-alike Indian dishes if it is an ambiguous gravy/curry, otherwise empty list
     """
 
     try:
-        response = client.chat.completions.create(
+        response = client.models.generate_content(
             model=MODEL_ID,
-            messages=[
-                {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "image_url",
-                            "image_url": {"url": f"data:{file.content_type};base64,{img_b64}"},
-                        },
-                        {"type": "text", "text": prompt},
-                    ],
-                }
-            ],
-            max_tokens=512,
+            contents=[pil_image, prompt],
         )
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Vision model error: {str(e)}")
 
-    raw_output = response.choices[0].message.content
+    raw_output = response.text or ""
     json_match = re.search(r"\[.*\]", raw_output, re.DOTALL)
     if not json_match:
         return {"items": [], "totals": {"calories_kcal": 0, "protein_g": 0, "carbs_g": 0, "fat_g": 0}}
@@ -142,3 +130,4 @@ async def analyze_plate(file: UploadFile = File(...)):
         results.append(entry)
 
     return {"items": results, "totals": totals}
+
