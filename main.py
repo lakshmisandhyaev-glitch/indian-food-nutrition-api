@@ -11,7 +11,8 @@ from datasets import load_dataset
 from rapidfuzz import process
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-MODEL_ID = "gemini-2.5-flash"
+MODEL_ID = "gemini-3.8-flash"
+
 
 client = None
 df = None
